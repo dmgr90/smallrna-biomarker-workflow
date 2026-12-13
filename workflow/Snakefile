@@ -1,0 +1,168 @@
+# Small RNA-seq workflow: ENA download -> QC -> trimming -> miRBase mapping -> counts -> DESeq2.
+# Parameters live in config/config.yaml; see README.md for the rationale of each step.
+
+import pandas as pd
+
+configfile: "config/config.yaml"
+
+samples = pd.read_csv(config["samples"]).set_index("gsm", drop=False)
+SAMPLES = list(samples.index)
+
+# Each library (SRX) was sequenced in two runs (SRR). To keep the demo small we use the first.
+runs = (
+    pd.read_csv(config["ena_runs"], sep="\t")
+    .sort_values("run_accession")
+    .drop_duplicates("experiment_accession")
+    .set_index("experiment_accession")
+)
+
+
+def fastq_url(wildcards):
+    """Look up the FASTQ download address of a sample: GSM -> SRX -> ENA URL."""
+    srx = samples.loc[wildcards.sample, "srx"]
+    return "https://" + str(runs.loc[srx, "fastq_ftp"]).split(";")[0]
+
+
+rule all:
+    input:
+        "results/multiqc/multiqc_report.html",
+        "results/counts/mirna_counts.tsv",
+        "results/deseq2/deseq2_results.csv",
+
+
+# ---------------------------------------------------------------- 1. data
+rule download:
+    """Stream the FASTQ from ENA and keep only the first N reads (4 lines per read)."""
+    output:
+        temp("data/raw/{sample}.fastq.gz"),   # temp(): deleted once no later rule needs it
+    params:
+        url=fastq_url,
+        lines=4 * int(config["reads_per_sample"]),
+    retries: 2
+    shell:
+        # head closes the pipe early on purpose, so pipefail has to be off for this rule
+        "set +o pipefail; "
+        "curl -sL {params.url} | zcat | head -n {params.lines} | gzip > {output}"
+
+
+# ---------------------------------------------------------------- 2. QC and trimming
+rule fastqc:
+    """Per-base quality, length distribution and adapter content, before and after trimming."""
+    input:
+        "data/{stage}/{sample}.fastq.gz",
+    output:
+        "results/fastqc/{stage}/{sample}_fastqc.zip",
+    wildcard_constraints:
+        stage="raw|trimmed",
+    shell:
+        "fastqc -q --outdir results/fastqc/{wildcards.stage} {input}"
+
+
+rule cutadapt:
+    """Remove the 3' adapter, trim low-quality ends, keep inserts of miRNA-compatible length."""
+    input:
+        "data/raw/{sample}.fastq.gz",
+    output:
+        fq="data/trimmed/{sample}.fastq.gz",
+        log="logs/cutadapt/{sample}.log",
+    threads: 2
+    shell:
+        "cutadapt -a {config[adapter]} -q {config[min_qual]} "
+        "-m {config[min_len]} -M {config[max_len]} --discard-untrimmed "
+        "-j {threads} -o {output.fq} {input} > {output.log}"
+
+
+# ---------------------------------------------------------------- 3. reference
+rule mirbase:
+    """Download miRBase hairpin and mature sequences."""
+    output:
+        hairpin="ref/hairpin.fa",
+        mature="ref/mature.fa",
+    shell:
+        "curl -sL {config[mirbase][hairpin]} -o {output.hairpin} && "
+        "curl -sL {config[mirbase][mature]} -o {output.mature}"
+
+
+rule build_reference:
+    """Human hairpins as DNA, plus the position of every mature miRNA inside its hairpin."""
+    input:
+        hairpin="ref/hairpin.fa",
+        mature="ref/mature.fa",
+    output:
+        fasta="ref/hsa_hairpin.fa",
+        coords="ref/hsa_mature_coords.tsv",
+    script:
+        "scripts/build_reference.py"
+
+
+rule bowtie_index:
+    input:
+        "ref/hsa_hairpin.fa",
+    output:
+        "ref/hsa_hairpin.1.ebwt",
+    shell:
+        "bowtie-build --quiet {input} ref/hsa_hairpin"
+
+
+# ---------------------------------------------------------------- 4. mapping and counting
+rule map_and_count:
+    """
+    Align to hairpins with Bowtie 1 and count reads per mature miRNA.
+    -v 1: at most one mismatch; --norc: sense strand only; -a --best --strata: report all
+    equally good hits, so the counting script can decide what to do with multi-mappers.
+    """
+    input:
+        fq="data/trimmed/{sample}.fastq.gz",
+        idx="ref/hsa_hairpin.1.ebwt",
+        coords="ref/hsa_mature_coords.tsv",
+    output:
+        counts="results/counts/per_sample/{sample}.tsv",
+        stats="results/counts/per_sample/{sample}.stats.tsv",
+        log="logs/bowtie/{sample}.log",
+    threads: 2
+    shell:
+        "zcat {input.fq} | "
+        "bowtie -x ref/hsa_hairpin -q - -v 1 -a --best --strata --norc -S -p {threads} "
+        "2> {output.log} | "
+        "python workflow/scripts/count_mirnas.py --coords {input.coords} "
+        "--min-overlap {config[min_overlap]} --counts {output.counts} --stats {output.stats}"
+
+
+rule merge_counts:
+    """One matrix: rows = miRNAs, columns = samples. This is the input for statistics."""
+    input:
+        counts=expand("results/counts/per_sample/{sample}.tsv", sample=SAMPLES),
+        stats=expand("results/counts/per_sample/{sample}.stats.tsv", sample=SAMPLES),
+    output:
+        counts="results/counts/mirna_counts.tsv",
+        stats="results/counts/mapping_stats.tsv",
+    script:
+        "scripts/merge_counts.py"
+
+
+# ---------------------------------------------------------------- 5. reports and statistics
+rule multiqc:
+    """Collect all FastQC, cutadapt and Bowtie logs into one HTML report."""
+    input:
+        expand("results/fastqc/{stage}/{sample}_fastqc.zip", stage=["raw", "trimmed"], sample=SAMPLES),
+        expand("logs/cutadapt/{sample}.log", sample=SAMPLES),
+        expand("logs/bowtie/{sample}.log", sample=SAMPLES),
+    output:
+        "results/multiqc/multiqc_report.html",
+    shell:
+        "multiqc --quiet --force -o results/multiqc results/fastqc logs"
+
+
+rule deseq2:
+    """Differential expression with multiple-testing correction, plus diagnostic plots."""
+    input:
+        counts="results/counts/mirna_counts.tsv",
+        samples=config["samples"],
+    output:
+        table="results/deseq2/deseq2_results.csv",
+        pca="results/deseq2/pca.png",
+        volcano="results/deseq2/volcano.png",
+        pvals="results/deseq2/pvalue_histogram.png",
+        summary="results/deseq2/summary.txt",
+    script:
+        "scripts/deseq2.R"

@@ -1,0 +1,16 @@
+name: base
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.12
+  - snakemake-minimal>=8
+  - pandas
+  - fastqc
+  - cutadapt
+  - bowtie          # bowtie 1: ungapped aligner, suited to 18-35 nt reads
+  - multiqc
+  - r-base
+  - bioconductor-deseq2
+  - r-ggplot2
+  - r-ggrepel

@@ -1,0 +1,22 @@
+samples: config/samples.csv        # which samples to process
+ena_runs: config/ena_runs.tsv      # ENA table mapping experiments (SRX) to FASTQ URLs
+reads_per_sample: 4000000          # only the first N reads are downloaded (laptop-sized demo)
+
+# 3' adapter of the NEBNext Multiplex Small RNA kit (Illumina TruSeq small RNA read-through)
+adapter: AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC
+min_len: 17                        # shorter fragments map ambiguously
+max_len: 35                        # longer inserts are not miRNAs
+min_qual: 20
+
+mirbase:
+  hairpin: https://www.mirbase.org/download/hairpin.fa
+  mature: https://www.mirbase.org/download/mature.fa
+species: hsa
+
+min_overlap: 15                    # nt a read must share with a mature miRNA to be counted
+
+deseq:
+  design: "~ sex + condition"
+  min_count: 10                    # keep miRNAs with >= min_count reads ...
+  min_samples: 6                   # ... in at least this many samples
+  alpha: 0.05                      # FDR threshold
