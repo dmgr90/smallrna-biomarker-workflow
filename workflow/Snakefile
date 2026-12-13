@@ -28,6 +28,7 @@ rule all:
         "results/multiqc/multiqc_report.html",
         "results/counts/mirna_counts.tsv",
         "results/deseq2/deseq2_results.csv",
+        "results/rna_classes/rna_class_breakdown.png",
 
 
 # ---------------------------------------------------------------- 1. data
@@ -119,11 +120,12 @@ rule map_and_count:
         counts="results/counts/per_sample/{sample}.tsv",
         stats="results/counts/per_sample/{sample}.stats.tsv",
         log="logs/bowtie/{sample}.log",
+        unaligned=temp("data/not_mirna/{sample}.fastq"),   # input of the RNA-class breakdown
     threads: 2
     shell:
         "zcat {input.fq} | "
         "bowtie -x ref/hsa_hairpin -q - -v 1 -a --best --strata --norc -S -p {threads} "
-        "2> {output.log} | "
+        "--un {output.unaligned} 2> {output.log} | "
         "python workflow/scripts/count_mirnas.py --coords {input.coords} "
         "--min-overlap {config[min_overlap]} --counts {output.counts} --stats {output.stats}"
 
@@ -140,7 +142,70 @@ rule merge_counts:
         "scripts/merge_counts.py"
 
 
-# ---------------------------------------------------------------- 5. reports and statistics
+# ---------------------------------------------------------------- 5. RNA classes of the remaining reads
+rule other_rna_download:
+    """Ensembl non-coding RNA transcripts and GtRNAdb tRNA genes."""
+    output:
+        ncrna="ref/ensembl_ncrna.fa.gz",
+        trna="ref/gtrnadb_trna.fa",
+    shell:
+        "curl -sL {config[other_rna][ensembl_ncrna]} -o {output.ncrna} && "
+        "curl -sL {config[other_rna][gtrnadb_trna]} -o {output.trna}"
+
+
+rule build_other_reference:
+    """One FASTA in which every sequence name starts with its RNA class."""
+    input:
+        ncrna="ref/ensembl_ncrna.fa.gz",
+        trna="ref/gtrnadb_trna.fa",
+    output:
+        "ref/other_rna.fa",
+    script:
+        "scripts/build_other_reference.py"
+
+
+rule bowtie_index_other:
+    input:
+        "ref/other_rna.fa",
+    output:
+        "ref/other_rna.1.ebwt",
+    threads: 4
+    shell:
+        "bowtie-build --quiet --threads {threads} {input} ref/other_rna"
+
+
+rule classify_other:
+    """
+    Align the reads that did not match a miRNA hairpin and assign each to one RNA class.
+    Up to 20 equally good hits are reported; the script keeps the class with highest priority.
+    """
+    input:
+        fq="data/not_mirna/{sample}.fastq",
+        idx="ref/other_rna.1.ebwt",
+    output:
+        counts="results/rna_classes/per_sample/{sample}.tsv",
+        log="logs/bowtie_other/{sample}.log",
+    threads: 2
+    shell:
+        "bowtie -x ref/other_rna -q {input.fq} -v 1 -k 20 --best --strata --norc -S -p {threads} "
+        "2> {output.log} | "
+        "python workflow/scripts/classify_reads.py --counts {output.counts}"
+
+
+rule rna_class_breakdown:
+    """Share of each RNA class per sample, as a table and a stacked bar chart."""
+    input:
+        classes=expand("results/rna_classes/per_sample/{sample}.tsv", sample=SAMPLES),
+        mirna="results/counts/mapping_stats.tsv",
+        samples=config["samples"],
+    output:
+        table="results/rna_classes/rna_class_breakdown.tsv",
+        plot="results/rna_classes/rna_class_breakdown.png",
+    script:
+        "scripts/rna_classes.R"
+
+
+# ---------------------------------------------------------------- 6. reports and statistics
 rule multiqc:
     """Collect all FastQC, cutadapt and Bowtie logs into one HTML report."""
     input:
@@ -150,7 +215,7 @@ rule multiqc:
     output:
         "results/multiqc/multiqc_report.html",
     shell:
-        "multiqc --quiet --force -o results/multiqc results/fastqc logs"
+        "multiqc --quiet --force -o results/multiqc results/fastqc logs/cutadapt logs/bowtie"
 
 
 rule deseq2:

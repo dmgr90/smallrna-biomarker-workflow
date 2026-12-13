@@ -13,6 +13,11 @@ mirbase:
   mature: https://www.mirbase.org/download/mature.fa
 species: hsa
 
+# References for the RNA-class breakdown of reads that are not miRNA
+other_rna:
+  ensembl_ncrna: https://ftp.ensembl.org/pub/current_fasta/homo_sapiens/ncrna/Homo_sapiens.GRCh38.ncrna.fa.gz
+  gtrnadb_trna: https://gtrnadb.ucsc.edu/genomes/eukaryota/Hsapi38/hg38-tRNAs.fa
+
 min_overlap: 15                    # nt a read must share with a mature miRNA to be counted
 
 deseq:
