@@ -23,6 +23,10 @@ flowchart LR
     C --> D[Bowtie 1 + count_mirnas.py]
     I --> D
     D --> E[count matrix]
+    D --> N[reads that are not miRNA]
+    O[Ensembl ncRNA + GtRNAdb] --> P[Bowtie 1 + classify_reads.py]
+    N --> P
+    P --> S[RNA-class breakdown]
     E --> F[DESeq2<br/>BH FDR, PCA, volcano]
     Q1 --> G[MultiQC report]
     Q2 --> G
@@ -40,7 +44,7 @@ flowchart LR
 | `config/samples.csv` | The 24 samples with condition, sex and age |
 | `config/ena_runs.tsv` | Download addresses from the European Nucleotide Archive |
 | `Dockerfile`, `environment.yml` | The software environment |
-| `example_results/` | Count matrix, mapping statistics and DESeq2 table from my run |
+| `example_results/` | Count matrix, mapping statistics, DESeq2 table and RNA-class table from my run |
 | `docs/figures/` | Figures shown below |
 
 ## The data
@@ -135,6 +139,7 @@ releases wrote without it (for example `hsa-miR-451a-5p`, `hsa-miR-543-3p`).
 | 6 | `merge_counts` | pandas | miRNA x sample count matrix |
 | 7 | `multiqc` | MultiQC | One QC report for all samples |
 | 8 | `deseq2` | DESeq2 (R) | Differential abundance, FDR, plots |
+| 9 | `other_rna_download`, `build_other_reference`, `bowtie_index_other`, `classify_other`, `rna_class_breakdown` | Bowtie 1, Python, R | Assigns the reads that are not miRNA to other RNA classes |
 
 ### 1. Download
 ENA mirrors SRA and serves plain FASTQ files over HTTPS, so no SRA toolkit is needed. Each
@@ -194,6 +199,15 @@ hairpins lets isomiRs, which are a few nt longer or shifted, still align.
   next to it for comparison.
 - **Diagnostics.** PCA of variance-stabilised counts, a p-value histogram and a volcano plot.
 
+### 9. RNA-class breakdown
+Reads that did not align to a miRNA hairpin are aligned to a second reference: all human
+non-coding RNA transcripts from Ensembl plus the tRNA genes from GtRNAdb, with CCA added to
+the 3' end because mature tRNAs carry it and the genome does not. Each read gets one class.
+A read that fits several classes goes to the first one in this order: rRNA, tRNA, Y RNA,
+snRNA, snoRNA, misc RNA, other miRNA precursor, lncRNA. This step is a quality check of
+library composition, not a quantification for testing. piRNAs and mRNA fragments are not in
+the reference, so they end up as unassigned.
+
 ## Results
 
 Numbers are from my run on 2026-12-13. The tables behind them are in `example_results/`.
@@ -212,9 +226,8 @@ Numbers are from my run on 2026-12-13. The tables behind them are in `example_re
   51 nt read. The adapter sequence and the library type are therefore right.
 - A fifth of the reads are too short to use. These are adapter dimers and degraded
   fragments, typical for libraries made from 2 to 10 ng of RNA.
-- About a quarter of the usable reads are miRNA. The original study reports about 40% of its
-  mapped reads as miRNA and a similar share as piRNA; reads from other RNA classes are not
-  classified here.
+- About a quarter of the usable reads are miRNA. The other three quarters are described in
+  the RNA-class breakdown below.
 - One sample (GSM1825100) has only 1.5 million raw reads in its first sequencing run and
   0.8 million after trimming. It was kept; DESeq2 size factors account for depth.
 - 1,223 miRNA features have at least one read. The ten most abundant take 55% of all miRNA
@@ -222,6 +235,37 @@ Numbers are from my run on 2026-12-13. The tables behind them are in `example_re
   study. The red blood cell miRNAs miR-451a-5p and miR-16-5p rank 35th and 64th. In whole
   plasma they are usually among the most abundant, so their low rank fits a preparation
   that enriches vesicles and removes unprotected RNA.
+
+### What else is in the libraries
+
+![RNA classes](docs/figures/rna_class_breakdown.png)
+
+| RNA class (% of trimmed reads, 24 samples) | Minimum | Median | Maximum |
+|---|---|---|---|
+| tRNA | 15.1 | 35.4 | 49.5 |
+| miRNA | 17.3 | 26.5 | 41.1 |
+| lncRNA | 1.6 | 2.0 | 2.9 |
+| Y RNA | 0.9 | 1.2 | 2.4 |
+| rRNA | 0.6 | 1.0 | 1.4 |
+| snRNA, snoRNA, misc RNA, other miRNA precursor (sum) | 0.4 | 0.7 | 1.2 |
+| Unassigned | 23.4 | 31.5 | 45.6 |
+
+- tRNA fragments are the largest class, larger than miRNA in most samples. So miRNAs are
+  not the main content of these libraries, even after size selection for miRNA-sized inserts.
+- Ribosomal RNA is about 1%. A high share would point to degraded cellular RNA, so this
+  speaks for clean preparations.
+- About a third of the reads match nothing in the reference. They can be piRNAs, mRNA or
+  intron fragments, non-human sequences or reads with more than one mismatch. A genome
+  alignment would be needed to tell these apart.
+- The original study reports about 40% miRNA and a similar share of piRNA among its mapped
+  reads. I did not use a piRNA database. Many database piRNAs found outside the germline
+  are fragments of tRNAs and other non-coding RNAs (Tosar et al. 2018,
+  [doi:10.1038/s42003-017-0001-7](https://doi.org/10.1038/s42003-017-0001-7)), so part of
+  what is tRNA here may be counted as piRNA there. I did not test this.
+- The composition varies a lot between samples (tRNA from 15% to 49%) but is similar in
+  patients and controls. The variation therefore looks technical or individual, not
+  disease related. It matters for the statistics: when another class takes more of the
+  library, fewer reads are left for miRNAs in that sample.
 
 ### Differential abundance
 
@@ -290,7 +334,8 @@ suspicion.
 - **Low power.** 12 against 12 samples at reduced depth. The original study had 25 patients
   per stage and found only one significant transcript in stage I.
 - **Cancer stage is inferred** from sample titles, as described above.
-- **miRNA only.** piRNAs, tRNA fragments and other small RNAs are not quantified.
+- **miRNA only.** Other small RNAs are sorted into classes but not quantified or tested, and
+  piRNAs are not annotated at all.
 - **No validation cohort.** A real biomarker claim needs an independent sample set.
 
 ## Possible next steps
