@@ -1,0 +1,13 @@
+miRNAs before filter: 1223 
+miRNAs tested: 382 
+raw p < 0.05: 73  (expected by chance alone: 19 )
+Benjamini-Hochberg FDR < 0.05 : 0 
+Bonferroni < 0.05: 0 
+
+miRNAs reported as decreased in cancer by Yuan et al. 2016:
+           mirna  baseMean log2FoldChange     lfcSE     stat       pvalue
+ hsa-miR-1343-3p   68.0643     -0.5587060 0.1662573 -3.36049 0.0007780441
+ hsa-miR-125a-5p 1323.2882     -0.6341061 0.1920568 -3.30166 0.0009611460
+       padj p_bonferroni   sig
+ 0.07217529    0.2972129 FALSE
+ 0.07217529    0.3671578 FALSE
